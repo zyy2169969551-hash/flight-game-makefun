@@ -59,7 +59,7 @@ const S = {
   msg:'', msgT:0, muted:false, demo:false,
   px:0, py:0.52, bank:0, pitch:0, heading:8, throttle:0.62, speed:0,
   hull:100, score:0, combo:0, bestCombo:0, ringsHit:0, ringsTotal:0,
-  dist:0, elapsed:0, boost:1, stars:0, grade:'',
+  dist:0, elapsed:0, boost:1, stars:0, grade:'', nearMiss:0, best:+(localStorage.getItem('aurora-best')||0),
   objects:[], clouds:[], particles:[], rainDrops:[], birds:[],
   keys:{}, mouse:{x:W/2,y:H/2,down:false,active:false},
   windPhase:0, prop:0, finished:false,
@@ -129,7 +129,7 @@ function startMission(){
   const p = PLANES[S.plane], m = MISSIONS[S.mission];
   S.mode='fly'; S.px=0; S.py=0.52; S.bank=0; S.pitch=0; S.heading=8;
   S.throttle=0.62; S.hull=p.hull; S.score=0; S.combo=0; S.bestCombo=0;
-  S.ringsHit=0; S.ringsTotal=m.rings; S.dist=0; S.elapsed=0; S.boost=1; S.stars=0;
+  S.ringsHit=0; S.ringsTotal=m.rings; S.dist=0; S.elapsed=0; S.boost=1; S.stars=0; S.nearMiss=0;
   S.objects=buildCourse(S.mission); S.particles=[]; S.finished=false; S.shake=0;
   seedSky(); say(m.name+' — thread '+m.rings+' rings, then land on the strip', 3.2);
   audioInit();
@@ -157,6 +157,7 @@ addEventListener('keydown',e=>{
     }
     if(k==='escape') S.mode='menu';
   }
+  if(k==='f'){ if(document.fullscreenElement)document.exitFullscreen(); else document.documentElement.requestFullscreen&&document.documentElement.requestFullscreen(); }
   if(k==='m'){ S.muted=!S.muted; if(engineGain) engineGain.gain.value=0; if(windGain) windGain.gain.value=0; say(S.muted?'Sound off':'Sound on',1.2); }
 });
 addEventListener('keyup',e=>{ S.keys[e.key.toLowerCase()]=false; });
@@ -173,6 +174,18 @@ cv.addEventListener('mousedown',e=>{
   }
 });
 addEventListener('mouseup',()=>{ S.mouse.down=false; });
+/* touch: drag to steer, two-finger hold = boost, tap = start/confirm */
+cv.addEventListener('touchstart',e=>{ e.preventDefault(); audioInit();
+  const t=e.touches[0], p=canvasPos(t); S.mouse.x=p.x; S.mouse.y=p.y; S.mouse.active=true;
+  S.keys[' ']=e.touches.length>1;
+  if(S.mode==='menu'&&p.y>640) startMission();
+  else if((S.mode==='done'||S.mode==='crashed')&&p.y>500) startMission();
+},{passive:false});
+cv.addEventListener('touchmove',e=>{ e.preventDefault();
+  const t=e.touches[0], p=canvasPos(t); S.mouse.x=p.x; S.mouse.y=p.y; S.mouse.active=true;
+  S.keys[' ']=e.touches.length>1;
+},{passive:false});
+cv.addEventListener('touchend',e=>{ e.preventDefault(); if(e.touches.length<2)S.keys[' ']=false; },{passive:false});
 function fit(){
   const s=Math.min(innerWidth/W, innerHeight/H);
   cv.style.width=(W*s)+'px'; cv.style.height=(H*s)+'px';
@@ -250,6 +263,10 @@ function update(dt){
       say('Mine strike! Hull '+Math.max(0,Math.round(S.hull)),2.0);
       burst(W/2,H*0.60,'255,110,60',38,360); sfx.hit();
       if(S.hull<=0) return crash('The airframe gave up over '+m.name+'.');
+    } else if(o.kind==='mine'&&dx<0.34&&dy<0.34){
+      /* daring near-miss: reward threading past a mine without touching it */
+      o.done=true; S.nearMiss++; S.score+=60; S.boost=clamp(S.boost+0.12,0,1);
+      say('Near miss! +60 · boost +12%',1.6); burst(W/2,H*0.58,'125,211,252',16,240); sfx.star();
     } else if(o.kind==='runway'){
       o.done=true;
       if(dx<0.62&&S.py<0.62) return finish();
@@ -266,7 +283,7 @@ function finish(){
   S.score+=timeBonus+hullBonus+ (S.ringsHit===m.rings?500:0);
   const ratio=S.ringsHit/m.rings;
   S.grade = ratio===1&&S.elapsed<m.par ? 'S' : ratio>=0.85 ? 'A' : ratio>=0.65 ? 'B' : ratio>=0.4 ? 'C' : 'D';
-  S.mode='done'; S.finished=true; sfx.win(); updateAudio(0);
+  S.mode='done'; S.finished=true; if(S.score>S.best){S.best=S.score; try{localStorage.setItem('aurora-best',S.best);}catch(e){}} sfx.win(); updateAudio(0);
   for(let i=0;i<5;i++) burst(240+i*200,220,['255,214,64','52,255,170','125,211,252','244,114,182','255,255,255'][i],34,320);
 }
 function crash(why){ S.mode='crashed'; S.crashWhy=why; S.shake=20; sfx.lose(); updateAudio(0); burst(W/2,H*0.62,'255,120,60',60,420); }
@@ -643,6 +660,11 @@ function drawHUD(){
   ctx.fillStyle='rgba(4,14,28,.72)'; rr(cx-42,66,84,26,13); ctx.fill(); text(String(Math.round(S.heading)).padStart(3,'0')+'°',cx,79,15,'#ffffff','center',900);
   /* combo flame */
   if(S.combo>=2) text('COMBO ×'+S.combo,cx,112,24,'#fb923c','center',900);
+  /* course progress: rings done + distance to the strip */
+  { const total=260+m.rings*230+240, prog=clamp(S.dist/total,0,1);
+    ctx.fillStyle='rgba(4,14,28,.62)'; rr(cx-220,H-42,440,20,10); ctx.fill();
+    ctx.fillStyle='#34d399'; rr(cx-216,H-38,432*prog,12,6); ctx.fill();
+    text('COURSE '+Math.round(prog*100)+'%'+(S.nearMiss?'  ·  NEAR MISS ×'+S.nearMiss:'')+(S.best?'  ·  BEST '+S.best.toLocaleString('en-US'):''),cx,H-52,12,'#bae6fd','center',800); }
   /* side tapes: altitude + speed */
   tape(28,190,'ALT',Math.round(240+S.py*2600),'ft','#34d399');
   tape(W-118,190,'SPD',Math.round(S.speed*1.94),'kt','#38bdf8');
@@ -736,7 +758,7 @@ function drawMenu(){
   ctx.shadowColor='rgba(245,158,11,.8)'; ctx.shadowBlur=22; ctx.strokeStyle='#fde68a'; ctx.lineWidth=2; ctx.stroke(); ctx.shadowBlur=0;
   text('▶  TAKE OFF',0,1,23,'#ffffff','center',900);
   ctx.restore();
-  text('WASD / arrows / mouse steer · Shift/Ctrl throttle · Space boost · C camera · P pause · M mute · Q/E mission',W/2,712,13,'rgba(224,242,254,.85)','center',600);
+  text('WASD / arrows / mouse / touch steer · Space or two-finger boost · C camera · F fullscreen · P pause · M mute',W/2,712,13,'rgba(224,242,254,.85)','center',600);
 }
 function drawEnd(){
   ctx.fillStyle='rgba(3,10,24,.55)'; ctx.fillRect(0,0,W,H);
